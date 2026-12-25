@@ -9,6 +9,7 @@
 - **低遅延**: 自前サーバーを中継せず、ブラウザから `wss://api.p2pquake.net/v2/ws` に直結
 - **EEW 対応**: 緊急地震速報(未確定値)・津波予報バナーを表示(気象庁公式の代替ではない旨を明示)
 - **自動フォールバック**: WebSocket 切断時は指数バックオフで再接続しつつ、`/api/earthquakes` の REST ポーリングに自動切替
+- **PWA**: ホーム画面に追加でき、オフラインでも画面と地図が起動(地震情報は古いものを見せないようキャッシュしない)
 - **地図表示**: 震源地・観測点ごとの震度を Leaflet 地図上にプロット
 
 ## 技術スタック
@@ -36,14 +37,18 @@ bun run dev
 | `bun run build` | 本番ビルド |
 | `bun run start` | 本番サーバーを起動 |
 | `bun run lint` | ESLint を実行 |
+| `bun run assets` | `assets-src/` の元データから配信用の地図・画像・アイコンを再生成 |
 | `bun run test` | Vitest でテストを実行 |
 | `bun run test:watch` | Vitest をウォッチモードで実行 |
 
 ## ディレクトリ構成
 
 ```
+assets-src/           地図・観測点・画像の元データ(配信しない)
+public/sw.js          Service Worker
 src/
   app/                Next.js App Router (ページ, API Route)
+  assets/             配信用に軽量化した地図・観測点データ
   components/         UI コンポーネント(地図・サイドバー・バナーなど)
   contexts/           EarthquakeFeedProvider (地震情報配信の唯一のソース)
   hooks/              useEarthquakeFeed (WebSocket + REST フォールバック統合)

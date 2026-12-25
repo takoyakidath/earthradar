@@ -13,7 +13,13 @@ interface P2PQuakeSocketHandlers {
   onStatusChange: (status: SocketStatus) => void;
 }
 
-export const createP2PQuakeSocket = (handlers: P2PQuakeSocketHandlers): { close: () => void } => {
+export interface P2PQuakeSocket {
+  close: () => void;
+  /** 再接続待ちなら、バックオフの満了を待たずに今すぐつなぎ直す */
+  reconnectNow: () => void;
+}
+
+export const createP2PQuakeSocket = (handlers: P2PQuakeSocketHandlers): P2PQuakeSocket => {
   let ws: WebSocket | null = null;
   let attempt = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -29,6 +35,7 @@ export const createP2PQuakeSocket = (handlers: P2PQuakeSocketHandlers): { close:
   };
 
   function connect() {
+    reconnectTimer = null;
     ws = new WebSocket(WS_URL);
 
     ws.onopen = () => {
@@ -58,6 +65,11 @@ export const createP2PQuakeSocket = (handlers: P2PQuakeSocketHandlers): { close:
   connect();
 
   return {
+    reconnectNow: () => {
+      if (closedByCaller || !reconnectTimer) return;
+      clearTimeout(reconnectTimer);
+      connect();
+    },
     close: () => {
       closedByCaller = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
