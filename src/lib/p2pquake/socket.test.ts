@@ -83,3 +83,23 @@ describe("createP2PQuakeSocket", () => {
     expect(FakeWebSocket.instances.length).toBe(countBefore);
   });
 });
+
+describe("reconnectNow", () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeWebSocket as unknown as typeof WebSocket);
+    vi.useFakeTimers();
+  });
+
+  it("skips the pending backoff without opening a second socket", () => {
+    const socket = createP2PQuakeSocket({ onMessage: vi.fn(), onStatusChange: vi.fn() });
+    socket.reconnectNow(); // 接続試行中は何もしない
+    expect(FakeWebSocket.instances.length).toBe(1);
+
+    FakeWebSocket.instances[0].emitClose();
+    socket.reconnectNow();
+    expect(FakeWebSocket.instances.length).toBe(2);
+    vi.runAllTimers();
+    expect(FakeWebSocket.instances.length).toBe(2);
+  });
+});

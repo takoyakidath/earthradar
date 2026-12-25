@@ -1,18 +1,21 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { MapContainer, GeoJSON, Marker, Popup, useMap } from "react-leaflet";
 import L, { type StyleFunction } from "leaflet";
 import "leaflet/dist/leaflet.css";
-import type { Feature, FeatureCollection, Geometry, GeoJsonProperties } from "geojson";
+import type { FeatureCollection, Geometry, GeoJsonProperties } from "geojson";
 
-import { AreaName, AreaCode } from "./JMAPoints";
 import type { JMAStation } from "@/types";
 import { hasValidHypocenter } from "@/lib/p2pquake/guards";
 import { normalize, convertMaxScaleToText } from "@/utils";
 import { useEarthquakeFeedContext } from "@/contexts/EarthquakeFeedProvider";
 import { shindoColorMap, shindoIconMap, DEFAULT_MAP_CENTER, DEFAULT_MAP_ZOOM } from "@/constants";
 import { MapLegend } from "./MapLegend";
+
+// new URL(..., import.meta.url) でハッシュ付き URL になり、長期キャッシュできる
+const ZONE_URL = new URL("../assets/zone.geojson", import.meta.url).toString();
+const STATIONS_URL = new URL("../assets/stations.json", import.meta.url).toString();
 
 const FlyToEpicenter = ({ lat, lon }: { lat: number; lon: number }) => {
   const map = useMap();
@@ -38,11 +41,18 @@ export default function MapData() {
     const loadData = async () => {
       try {
         const [geoJson, stationJson] = await Promise.all([
-          fetch("/geojson/zone.geojson", { signal: controller.signal }).then((res) => res.json()),
-          fetch("/coordinate/JMAstations.json", { signal: controller.signal }).then((res) => res.json()),
+          fetch(ZONE_URL, { signal: controller.signal }).then((res) => res.json()),
+          fetch(STATIONS_URL, { signal: controller.signal }).then((res) => res.json()),
         ]);
         setGeoData(geoJson as FeatureCollection<Geometry, GeoJsonProperties>);
-        setStations(stationJson);
+        setStations(
+          (stationJson as [string, number, number, string][]).map(([name, lat, lon, areaCode]) => ({
+            name,
+            lat,
+            lon,
+            areaCode,
+          }))
+        );
       } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") return;
         console.error("[MapData] failed to load static map data", error);
@@ -68,8 +78,6 @@ export default function MapData() {
     []
   );
 
-  const getShindoIcon = (scale: number): L.Icon => shindoIcons.get(scale) ?? defaultShindoIcon;
-
   const epicenterIcon = useMemo(
     () =>
       L.icon({
@@ -86,19 +94,6 @@ export default function MapData() {
     for (const station of stations) map.set(normalize(station.name), station);
     return map;
   }, [stations]);
-
-  const areaCodeByNormalizedAreaName = useMemo(() => {
-    const map = new Map<string, number>();
-    AreaName.forEach((name, idx) => map.set(normalize(name), AreaCode[idx]));
-    return map;
-  }, []);
-
-  const areaCodeByFeature = useMemo(() => {
-    const map = new Map<Feature<Geometry, GeoJsonProperties>, number>();
-    if (!geoData) return map;
-    geoData.features.forEach((feature, idx) => map.set(feature, AreaCode[idx]));
-    return map;
-  }, [geoData]);
 
   const latestQuake = useMemo(
     () => quakes.find((quake) => hasValidHypocenter(quake.earthquake.hypocenter)),
@@ -119,24 +114,23 @@ export default function MapData() {
   const activeQuake = selectedQuake ?? latestQuake;
 
   const filledMap = useMemo(() => {
-    const result: Record<number, number> = {};
+    const result: Record<string, number> = {};
     if (!activeQuake) return result;
     for (const point of activeQuake.points) {
       if (point.isArea) continue;
       const station = stationByNormalizedName.get(normalize(point.addr));
-      if (!station?.area?.name) continue;
-      const areaCode = areaCodeByNormalizedAreaName.get(normalize(station.area.name));
-      if (areaCode === undefined) continue;
+      if (!station) continue;
+      const { areaCode } = station;
       if (!result[areaCode] || result[areaCode] < point.scale) {
         result[areaCode] = point.scale;
       }
     }
     return result;
-  }, [activeQuake, stationByNormalizedName, areaCodeByNormalizedAreaName]);
+  }, [activeQuake, stationByNormalizedName]);
 
-  const polygonStyle: StyleFunction<Feature<Geometry, GeoJsonProperties>> = (feature) => {
-    const areaCode = feature ? areaCodeByFeature.get(feature) : undefined;
-    const scale = areaCode !== undefined ? filledMap[areaCode] : undefined;
+  // 参照を固定し、震度が変わったときだけ全ポリゴンのスタイルを再計算させる
+  const polygonStyle = useCallback<StyleFunction<GeoJsonProperties>>((feature) => {
+    const scale = filledMap[feature?.properties?.code];
 
     return {
       color: "#fff",
@@ -145,7 +139,32 @@ export default function MapData() {
       fillColor: scale ? shindoColorMap[scale] : "#3a3a3a",
       fillOpacity: 1,
     };
-  };
+  }, [filledMap]);
+
+  // 大きな地震では観測点が数千になるため、接続状態の変化などでは作り直さない
+  const stationMarkers = useMemo(
+    () =>
+      activeQuake?.points.map((point, i) => {
+        if (point.isArea) return null;
+        const station = stationByNormalizedName.get(normalize(point.addr));
+        if (!station) return null;
+        return (
+          <Marker
+            key={`pt-${i}`}
+            position={[station.lat, station.lon]}
+            icon={shindoIcons.get(point.scale) ?? defaultShindoIcon}
+          >
+            <Popup>
+              <div className="text-xs">
+                <p className="font-semibold">{station.name}</p>
+                <p>{convertMaxScaleToText(point.scale) ?? "震度不明"}</p>
+              </div>
+            </Popup>
+          </Marker>
+        );
+      }),
+    [activeQuake, stationByNormalizedName, shindoIcons, defaultShindoIcon]
+  );
 
   return (
     <div className="relative h-full w-full bg-[#0c0f14]">
@@ -153,6 +172,7 @@ export default function MapData() {
         center={DEFAULT_MAP_CENTER}
         zoom={DEFAULT_MAP_ZOOM}
         scrollWheelZoom
+        preferCanvas
         style={{ height: "100%", width: "100%" }}
       >
         {geoData && <GeoJSON data={geoData} style={polygonStyle} />}
@@ -182,25 +202,7 @@ export default function MapData() {
                 </div>
               </Popup>
             </Marker>
-            {activeQuake.points.map((point, i) => {
-              if (point.isArea) return null;
-              const station = stationByNormalizedName.get(normalize(point.addr));
-              if (!station) return null;
-              return (
-                <Marker
-                  key={`pt-${i}`}
-                  position={[station.lat, station.lon]}
-                  icon={getShindoIcon(point.scale)}
-                >
-                  <Popup>
-                    <div className="text-xs">
-                      <p className="font-semibold">{station.name}</p>
-                      <p>{convertMaxScaleToText(point.scale) ?? "震度不明"}</p>
-                    </div>
-                  </Popup>
-                </Marker>
-              );
-            })}
+            {stationMarkers}
           </>
         )}
       </MapContainer>

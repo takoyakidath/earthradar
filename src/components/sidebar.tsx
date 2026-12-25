@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import Earthquake from "./earthquake";
 import AlertBanners from "./AlertBanners";
 import ConnectionStatus from "./ConnectionStatus";
@@ -9,6 +9,7 @@ import { EmptyState } from "./ui/empty-state";
 import { EarthquakeCardSkeleton } from "./ui/skeleton";
 import { IconRadar, IconInbox } from "./ui/icons";
 import { useEarthquakeFeedContext } from "@/contexts/EarthquakeFeedProvider";
+import { useOnline } from "@/hooks/useOnline";
 import { convertToCardData, formatRelativeTime } from "@/utils";
 
 export default function Sidebar({ children }: { children: ReactNode }) {
@@ -22,11 +23,12 @@ export default function Sidebar({ children }: { children: ReactNode }) {
     dismissEew,
     selectQuake,
   } = useEarthquakeFeedContext();
-  const cards = quakes.map(convertToCardData);
-  const isInitialLoading = status === "connecting" && cards.length === 0;
+  const online = useOnline();
+  const cards = useMemo(() => quakes.map(convertToCardData), [quakes]);
+  const isInitialLoading = online && status === "connecting" && cards.length === 0;
 
   return (
-    <div className="flex h-dvh w-full flex-col overflow-hidden bg-bg md:flex-row">
+    <div className="flex h-dvh w-full flex-col overflow-hidden bg-bg pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:flex-row">
       <AlertBanners eew={latestEew} tsunami={latestTsunami} onDismissEew={dismissEew} />
 
       <a
@@ -69,8 +71,12 @@ export default function Sidebar({ children }: { children: ReactNode }) {
           {!isInitialLoading && cards.length === 0 && (
             <EmptyState
               icon={<IconInbox className="h-8 w-8" />}
-              title="地震情報はありません"
-              description="新しい情報を受信すると自動的に表示されます"
+              title={online ? "地震情報はありません" : "オフラインです"}
+              description={
+                online
+                  ? "新しい情報を受信すると自動的に表示されます"
+                  : "通信が回復すると最新の地震情報を取得します"
+              }
             />
           )}
 
@@ -84,7 +90,7 @@ export default function Sidebar({ children }: { children: ReactNode }) {
           ))}
         </nav>
 
-        <footer className="border-t border-border px-4 py-3 text-[11px] text-text-tertiary">
+        <footer className="border-t border-border px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-[11px] text-text-tertiary">
           &copy; 2026 EarthRadar ・ データ提供:
           <a
             href="https://www.p2pquake.net/"

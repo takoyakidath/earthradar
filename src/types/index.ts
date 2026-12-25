@@ -109,6 +109,6 @@ export interface JMAStation {
   name: string;
   lat: number;
   lon: number;
-  furigana: string;
-  area: { name: string };
+  /** 気象庁の地震情報細分区域コード(zone.geojson の properties.code と対応) */
+  areaCode: string;
 }

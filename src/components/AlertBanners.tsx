@@ -16,7 +16,7 @@ export default function AlertBanners({
   if (!eew && !tsunami) return null;
   return (
     <div
-      className="fixed inset-x-0 top-0 z-(--z-alert) flex flex-col"
+      className="fixed inset-x-0 top-0 z-(--z-alert) flex flex-col pt-[env(safe-area-inset-top)]"
       aria-live="assertive"
       aria-atomic="false"
     >

@@ -1,3 +1,6 @@
+"use client";
+
+import { useOnline } from "@/hooks/useOnline";
 import type { SocketStatus } from "@/lib/p2pquake/socket";
 import { IconWifi, IconWifiOff } from "./ui/icons";
 
@@ -16,7 +19,8 @@ const statusStyle: Record<SocketStatus, { dot: string; text: string; icon: "on" 
 };
 
 export default function ConnectionStatus({ status }: { status: SocketStatus }) {
-  const style = statusStyle[status];
+  const online = useOnline();
+  const style = statusStyle[online ? status : "closed"];
   const Icon = style.icon === "on" ? IconWifi : IconWifiOff;
 
   return (
@@ -27,9 +31,9 @@ export default function ConnectionStatus({ status }: { status: SocketStatus }) {
     >
       <Icon className="h-3.5 w-3.5" />
       <span
-        className={`h-1.5 w-1.5 rounded-full ${style.dot} ${status === "live" ? "animate-pulse-soft" : ""}`}
+        className={`h-1.5 w-1.5 rounded-full ${style.dot} ${online && status === "live" ? "animate-pulse-soft" : ""}`}
       />
-      {statusLabel[status]}
+      {online ? statusLabel[status] : "オフライン"}
     </div>
   );
 }
