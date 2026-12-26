@@ -99,7 +99,76 @@ describe("reconnectNow", () => {
     FakeWebSocket.instances[0].emitClose();
     socket.reconnectNow();
     expect(FakeWebSocket.instances.length).toBe(2);
-    vi.runAllTimers();
+    vi.advanceTimersByTime(5000); // 元の再接続タイマーが残っていれば3本目ができる
+    expect(FakeWebSocket.instances.length).toBe(2);
+  });
+
+  it("replaces a long-silent open connection on resume, but keeps an active one", () => {
+    const socket = createP2PQuakeSocket({ onMessage: vi.fn(), onStatusChange: vi.fn() });
+    FakeWebSocket.instances[0].emitOpen();
+    socket.reconnectNow();
+    expect(FakeWebSocket.instances.length).toBe(1);
+    vi.advanceTimersByTime(60_000);
+    socket.reconnectNow();
+    expect(FakeWebSocket.instances.length).toBe(2);
+  });
+
+  it("always replaces the connection when the network changed", () => {
+    const socket = createP2PQuakeSocket({ onMessage: vi.fn(), onStatusChange: vi.fn() });
+    FakeWebSocket.instances[0].emitOpen();
+    socket.reconnectNow({ networkChanged: true });
+    expect(FakeWebSocket.instances.length).toBe(2);
+  });
+});
+
+describe("unhealthy connections", () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeWebSocket as unknown as typeof WebSocket);
+    vi.useFakeTimers();
+  });
+
+  it("falls back to polling within 30s when connection attempts hang", () => {
+    const onStatusChange = vi.fn();
+    createP2PQuakeSocket({ onMessage: vi.fn(), onStatusChange });
+    vi.advanceTimersByTime(30_000);
+    expect(onStatusChange).toHaveBeenLastCalledWith("degraded");
+  });
+
+  it("does not fall back for a single drop", () => {
+    const onStatusChange = vi.fn();
+    createP2PQuakeSocket({ onMessage: vi.fn(), onStatusChange });
+    FakeWebSocket.instances[0].emitOpen();
+    vi.advanceTimersByTime(60_000);
+    FakeWebSocket.instances[0].emitClose();
+    vi.advanceTimersByTime(1500);
+    FakeWebSocket.instances[1].emitOpen();
+    expect(onStatusChange.mock.calls.flat()).toEqual(["live", "connecting", "live"]);
+  });
+
+  it("backs off when the server accepts and immediately closes", () => {
+    const onStatusChange = vi.fn();
+    createP2PQuakeSocket({ onMessage: vi.fn(), onStatusChange });
+    let handled = 0;
+    for (let t = 0; t < 60_000; t += 100) {
+      for (; handled < FakeWebSocket.instances.length; handled++) {
+        FakeWebSocket.instances[handled].emitOpen();
+        FakeWebSocket.instances[handled].emitClose();
+      }
+      vi.advanceTimersByTime(100);
+    }
+    expect(FakeWebSocket.instances.length).toBeLessThan(9);
+    expect(onStatusChange).toHaveBeenCalledWith("degraded");
+  });
+
+  it("reconnects when an open connection goes silent", () => {
+    createP2PQuakeSocket({ onMessage: vi.fn(), onStatusChange: vi.fn() });
+    FakeWebSocket.instances[0].emitOpen();
+    vi.advanceTimersByTime(4 * 60_000);
+    FakeWebSocket.instances[0].emitMessage({ code: 555 });
+    vi.advanceTimersByTime(4 * 60_000);
+    expect(FakeWebSocket.instances.length).toBe(1);
+    vi.advanceTimersByTime(2 * 60_000 + 3000);
     expect(FakeWebSocket.instances.length).toBe(2);
   });
 });
