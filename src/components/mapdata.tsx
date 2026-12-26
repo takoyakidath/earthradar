@@ -8,20 +8,52 @@ import type { FeatureCollection, Geometry, GeoJsonProperties } from "geojson";
 
 import type { JMAStation } from "@/types";
 import { hasValidHypocenter } from "@/lib/p2pquake/guards";
-import { normalize, convertMaxScaleToText } from "@/utils";
+import { getAreaScales } from "@/lib/areaScales";
+import { normalize, convertMaxScaleToText, formatDepth, formatMagnitude } from "@/utils";
 import { useEarthquakeFeedContext } from "@/contexts/EarthquakeFeedProvider";
 import { shindoColorMap, shindoIconMap, DEFAULT_MAP_CENTER, DEFAULT_MAP_ZOOM } from "@/constants";
 import { MapLegend } from "./MapLegend";
+import { Button } from "./ui/button";
 
 // new URL(..., import.meta.url) でハッシュ付き URL になり、長期キャッシュできる
 const ZONE_URL = new URL("../assets/zone.geojson", import.meta.url).toString();
 const STATIONS_URL = new URL("../assets/stations.json", import.meta.url).toString();
 
-const FlyToEpicenter = ({ lat, lon }: { lat: number; lon: number }) => {
+const RETRY_MIN_MS = 3000;
+const RETRY_MAX_MS = 30000;
+const EPICENTER_ZOOM = 7;
+const NO_DATA_COLOR = "#3a3a3a";
+/** 地図データは国内だけなので、この外の震源へ移動すると何も描かれない */
+const MAP_COVERAGE = L.latLngBounds([20, 121], [47, 152]);
+
+const fetchJson = async (url: string, signal: AbortSignal): Promise<unknown> => {
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${url}`);
+  return res.json();
+};
+
+/** 震源があれば震源へ、なければ揺れた区域全体が入る範囲へ移動する */
+const MapView = ({
+  quakeId,
+  lat,
+  lon,
+  bounds,
+}: {
+  quakeId?: string;
+  lat?: number;
+  lon?: number;
+  bounds: L.LatLngBounds | null;
+}) => {
   const map = useMap();
   useEffect(() => {
-    map.flyTo([lat, lon], 7, { duration: 1.5 });
-  }, [lat, lon, map]);
+    if (!quakeId) return;
+    const options = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? { animate: false }
+      : { duration: 1.5 };
+    if (lat !== undefined && lon !== undefined) map.flyTo([lat, lon], EPICENTER_ZOOM, options);
+    else if (bounds) map.flyToBounds(bounds, { ...options, maxZoom: EPICENTER_ZOOM });
+    else map.flyTo(DEFAULT_MAP_CENTER, DEFAULT_MAP_ZOOM, options);
+  }, [quakeId, lat, lon, bounds, map]);
   return null;
 };
 
@@ -34,15 +66,17 @@ const DEFAULT_ICON_OPTIONS = {
 export default function MapData() {
   const [geoData, setGeoData] = useState<FeatureCollection<Geometry, GeoJsonProperties> | null>(null);
   const [stations, setStations] = useState<JMAStation[]>([]);
-  const { quakes, selectedId } = useEarthquakeFeedContext();
+  const [loadFailed, setLoadFailed] = useState(false);
+  const { quakes, selectedId, selectQuake } = useEarthquakeFeedContext();
 
   useEffect(() => {
     const controller = new AbortController();
-    const loadData = async () => {
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const loadData = async (retryDelay: number) => {
       try {
         const [geoJson, stationJson] = await Promise.all([
-          fetch(ZONE_URL, { signal: controller.signal }).then((res) => res.json()),
-          fetch(STATIONS_URL, { signal: controller.signal }).then((res) => res.json()),
+          fetchJson(ZONE_URL, controller.signal),
+          fetchJson(STATIONS_URL, controller.signal),
         ]);
         setGeoData(geoJson as FeatureCollection<Geometry, GeoJsonProperties>);
         setStations(
@@ -53,13 +87,22 @@ export default function MapData() {
             areaCode,
           }))
         );
+        setLoadFailed(false);
       } catch (error) {
-        if (error instanceof DOMException && error.name === "AbortError") return;
+        if (controller.signal.aborted) return;
         console.error("[MapData] failed to load static map data", error);
+        setLoadFailed(true);
+        retryTimer = setTimeout(
+          () => loadData(Math.min(retryDelay * 2, RETRY_MAX_MS)),
+          retryDelay
+        );
       }
     };
-    loadData();
-    return () => controller.abort();
+    loadData(RETRY_MIN_MS);
+    return () => {
+      clearTimeout(retryTimer);
+      controller.abort();
+    };
   }, []);
 
   const shindoIcons = useMemo(() => {
@@ -95,38 +138,37 @@ export default function MapData() {
     return map;
   }, [stations]);
 
-  const latestQuake = useMemo(
-    () => quakes.find((quake) => hasValidHypocenter(quake.earthquake.hypocenter)),
-    [quakes]
-  );
-
-  const selectedQuake = useMemo(
-    () =>
-      selectedId
-        ? quakes.find(
-            (quake) => quake.id === selectedId && hasValidHypocenter(quake.earthquake.hypocenter)
-          )
-        : undefined,
-    [quakes, selectedId]
-  );
+  const areaCodeByName = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const feature of geoData?.features ?? []) {
+      if (feature.properties) map.set(normalize(feature.properties.name), feature.properties.code);
+    }
+    return map;
+  }, [geoData]);
 
   // サイドバーでカードを選択している間はその地震を表示、それ以外は最新の地震を表示する
-  const activeQuake = selectedQuake ?? latestQuake;
+  const latestQuake = quakes[0];
+  const activeQuake = quakes.find((quake) => quake.id === selectedId) ?? latestQuake;
 
-  const filledMap = useMemo(() => {
-    const result: Record<string, number> = {};
-    if (!activeQuake) return result;
-    for (const point of activeQuake.points) {
-      if (point.isArea) continue;
-      const station = stationByNormalizedName.get(normalize(point.addr));
-      if (!station) continue;
-      const { areaCode } = station;
-      if (!result[areaCode] || result[areaCode] < point.scale) {
-        result[areaCode] = point.scale;
-      }
-    }
-    return result;
-  }, [activeQuake, stationByNormalizedName]);
+  const hypocenter = activeQuake?.earthquake.hypocenter;
+  const epicenter = hasValidHypocenter(hypocenter) ? hypocenter : undefined;
+  const isOverseas =
+    epicenter !== undefined && !MAP_COVERAGE.contains([epicenter.latitude, epicenter.longitude]);
+  const flyTarget = isOverseas ? undefined : epicenter;
+
+  const filledMap = useMemo(
+    () => getAreaScales(activeQuake?.points ?? [], stations, stationByNormalizedName, areaCodeByName),
+    [activeQuake, stations, stationByNormalizedName, areaCodeByName]
+  );
+
+  // 震源が未発表(震度速報)のときに表示する範囲
+  const shakenBounds = useMemo(() => {
+    if (epicenter || !geoData) return null;
+    const features = geoData.features.filter((feature) => filledMap[feature.properties?.code]);
+    return features.length > 0
+      ? L.geoJSON({ type: "FeatureCollection", features } as FeatureCollection).getBounds()
+      : null;
+  }, [epicenter, geoData, filledMap]);
 
   // 参照を固定し、震度が変わったときだけ全ポリゴンのスタイルを再計算させる
   const polygonStyle = useCallback<StyleFunction<GeoJsonProperties>>((feature) => {
@@ -136,7 +178,7 @@ export default function MapData() {
       color: "#fff",
       weight: 1.5,
       opacity: 1,
-      fillColor: scale ? shindoColorMap[scale] : "#3a3a3a",
+      fillColor: shindoColorMap[scale] ?? NO_DATA_COLOR,
       fillOpacity: 1,
     };
   }, [filledMap]);
@@ -166,6 +208,11 @@ export default function MapData() {
     [activeQuake, stationByNormalizedName, shindoIcons, defaultShindoIcon]
   );
 
+  let notice: string | null = null;
+  if (loadFailed) notice = "地図データを取得できません。再試行しています…";
+  else if (isOverseas) notice = `震源は地図の範囲外です(${epicenter?.name || "海外"})`;
+  else if (activeQuake && !epicenter) notice = "震源を調査中です";
+
   return (
     <div className="relative h-full w-full bg-[#0c0f14]">
       <MapContainer
@@ -176,36 +223,45 @@ export default function MapData() {
         style={{ height: "100%", width: "100%" }}
       >
         {geoData && <GeoJSON data={geoData} style={polygonStyle} />}
-        {activeQuake?.earthquake.hypocenter && (
-          <>
-            <FlyToEpicenter
-              lat={activeQuake.earthquake.hypocenter.latitude}
-              lon={activeQuake.earthquake.hypocenter.longitude}
-            />
-            <Marker
-              position={[
-                activeQuake.earthquake.hypocenter.latitude,
-                activeQuake.earthquake.hypocenter.longitude,
-              ]}
-              icon={epicenterIcon}
-            >
-              <Popup>
-                <div className="text-xs">
-                  <p className="font-semibold">{activeQuake.earthquake.hypocenter.name ?? "震源不明"}</p>
-                  <p className="tabular-nums">
-                    M{activeQuake.earthquake.hypocenter.magnitude} ／ 深さ{" "}
-                    {activeQuake.earthquake.hypocenter.depth}km
-                  </p>
-                  {convertMaxScaleToText(activeQuake.earthquake.maxScale) && (
-                    <p>最大 {convertMaxScaleToText(activeQuake.earthquake.maxScale)}</p>
-                  )}
-                </div>
-              </Popup>
-            </Marker>
-            {stationMarkers}
-          </>
+        <MapView
+          quakeId={activeQuake?.id}
+          lat={flyTarget?.latitude}
+          lon={flyTarget?.longitude}
+          bounds={shakenBounds}
+        />
+        {activeQuake && epicenter && (
+          <Marker position={[epicenter.latitude, epicenter.longitude]} icon={epicenterIcon}>
+            <Popup>
+              <div className="text-xs">
+                <p className="font-semibold">{epicenter.name || "震源不明"}</p>
+                <p className="tabular-nums">
+                  規模 {formatMagnitude(epicenter.magnitude)} ／ 深さ {formatDepth(epicenter.depth)}
+                </p>
+                {convertMaxScaleToText(activeQuake.earthquake.maxScale) && (
+                  <p>最大 {convertMaxScaleToText(activeQuake.earthquake.maxScale)}</p>
+                )}
+              </div>
+            </Popup>
+          </Marker>
         )}
+        {stationMarkers}
       </MapContainer>
+
+      <div className="pointer-events-none absolute top-3 right-3 left-14 z-(--z-map-control) flex flex-col items-end gap-2">
+        {activeQuake && activeQuake !== latestQuake && (
+          <Button size="sm" className="pointer-events-auto shadow-card" onClick={() => selectQuake(null)}>
+            最新の地震を表示
+          </Button>
+        )}
+        {notice && (
+          <p
+            role="status"
+            className="rounded-md bg-black/70 px-3 py-1.5 text-xs text-white backdrop-blur-sm"
+          >
+            {notice}
+          </p>
+        )}
+      </div>
 
       <MapLegend />
     </div>

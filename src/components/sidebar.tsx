@@ -9,6 +9,7 @@ import { EmptyState } from "./ui/empty-state";
 import { EarthquakeCardSkeleton } from "./ui/skeleton";
 import { IconRadar, IconInbox } from "./ui/icons";
 import { useEarthquakeFeedContext } from "@/contexts/EarthquakeFeedProvider";
+import { useNow } from "@/hooks/useNow";
 import { useOnline } from "@/hooks/useOnline";
 import { convertToCardData, formatRelativeTime } from "@/utils";
 
@@ -18,14 +19,32 @@ export default function Sidebar({ children }: { children: ReactNode }) {
     eews,
     tsunami,
     status,
+    historyStatus,
     lastUpdatedAt,
     selectedId,
     dismissEew,
     selectQuake,
   } = useEarthquakeFeedContext();
   const online = useOnline();
+  const now = useNow();
   const cards = useMemo(() => quakes.map(convertToCardData), [quakes]);
-  const isInitialLoading = online && status === "connecting" && cards.length === 0;
+  const isInitialLoading = online && historyStatus === "loading" && cards.length === 0;
+
+  let emptyMessage = {
+    title: "地震情報はありません",
+    description: "新しい情報を受信すると自動的に表示されます",
+  };
+  if (!online) {
+    emptyMessage = {
+      title: "オフラインです",
+      description: "通信が回復すると最新の地震情報を取得します",
+    };
+  } else if (historyStatus === "failed") {
+    emptyMessage = {
+      title: "地震情報を取得できません",
+      description: "自動で再試行しています",
+    };
+  }
 
   return (
     <div className="flex h-dvh w-full flex-col overflow-hidden bg-bg pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:flex-row">
@@ -33,7 +52,7 @@ export default function Sidebar({ children }: { children: ReactNode }) {
 
       <a
         href="#quake-list"
-        className="sr-only focus-visible:not-sr-only focus-visible:fixed focus-visible:top-2 focus-visible:left-2 focus-visible:z-toast focus-visible:rounded-md focus-visible:bg-surface focus-visible:px-3 focus-visible:py-2 focus-visible:shadow-overlay"
+        className="sr-only focus-visible:not-sr-only focus-visible:fixed focus-visible:top-2 focus-visible:left-2 focus-visible:z-(--z-toast) focus-visible:rounded-md focus-visible:bg-surface focus-visible:px-3 focus-visible:py-2 focus-visible:shadow-overlay"
       >
         地震情報リストへ移動
       </a>
@@ -55,7 +74,7 @@ export default function Sidebar({ children }: { children: ReactNode }) {
           <ConnectionStatus status={status} />
           {lastUpdatedAt && (
             <span className="text-[11px] tabular-nums text-text-tertiary">
-              最終受信 {formatRelativeTime(lastUpdatedAt)}
+              最終受信 {formatRelativeTime(lastUpdatedAt, now)}
             </span>
           )}
         </div>
@@ -69,21 +88,14 @@ export default function Sidebar({ children }: { children: ReactNode }) {
             Array.from({ length: 5 }).map((_, i) => <EarthquakeCardSkeleton key={i} />)}
 
           {!isInitialLoading && cards.length === 0 && (
-            <EmptyState
-              icon={<IconInbox className="h-8 w-8" />}
-              title={online ? "地震情報はありません" : "オフラインです"}
-              description={
-                online
-                  ? "新しい情報を受信すると自動的に表示されます"
-                  : "通信が回復すると最新の地震情報を取得します"
-              }
-            />
+            <EmptyState icon={<IconInbox className="h-8 w-8" />} {...emptyMessage} />
           )}
 
           {cards.map((card) => (
             <Earthquake
               key={card.id}
               data={card}
+              now={now}
               selected={card.id === selectedId}
               onSelect={selectQuake}
             />
