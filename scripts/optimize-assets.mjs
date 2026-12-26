@@ -3,10 +3,11 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, readdirSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 
 // sharp は next の依存として入っている
 const sharp = createRequire(import.meta.url)("sharp");
-const root = new URL("..", import.meta.url).pathname;
+const root = fileURLToPath(new URL("..", import.meta.url));
 process.chdir(root);
 for (const dir of ["src/assets", "public/intensity", "public/icons"]) mkdirSync(dir, { recursive: true });
 
@@ -16,7 +17,7 @@ execFileSync(
   [
     "-y", "mapshaper@0.6.102", "assets-src/zone.geojson",
     "-simplify", "10%", "keep-shapes",
-    "-filter-fields", "code",
+    "-filter-fields", "code,name",
     "-o", "src/assets/zone.geojson", "precision=0.001",
   ],
   { stdio: "inherit" }

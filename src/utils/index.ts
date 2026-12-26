@@ -23,13 +23,15 @@ export const getEewMaxScale = (eew: EewMessage): { scale: number; orMore: boolea
   return result;
 };
 
-/** 気象庁 maxScale の公式enum(-1,10,20,30,40,45,50,55,60,70)に対応する震度テキスト */
+/** 気象庁 maxScale の公式enum(-1,10,20,30,40,45,50,55,60,70)に対応する震度テキスト。
+ * 46 は観測点だけに使われる「5弱以上と推定されるが未入手」 */
 const maxScaleTextMap: Record<number, string> = {
   10: "震度1",
   20: "震度2",
   30: "震度3",
   40: "震度4",
   45: "震度5弱",
+  46: "震度5弱以上(推定)",
   50: "震度5強",
   55: "震度6弱",
   60: "震度6強",
@@ -64,12 +66,27 @@ export const formatRelativeTime = (iso: string, now: number = Date.now()): strin
   });
 };
 
+/** P2PQuake は震源情報がないとき、マグニチュードと深さに -1 を返す */
+export const formatMagnitude = (magnitude?: number): string =>
+  magnitude === undefined || magnitude < 0 ? "不明" : `M${magnitude.toFixed(1)}`;
+
+/** 深さ 0 は「ごく浅い」を表す */
+export const formatDepth = (depth?: number): string => {
+  if (depth === undefined || depth < 0) return "不明";
+  return depth === 0 ? "ごく浅い" : `${depth}km`;
+};
+
+const toIso = (jst: string): string => {
+  const time = parseJst(jst);
+  return Number.isNaN(time) ? "" : new Date(time).toISOString();
+};
+
 export const convertToCardData = (message: JMAQuakeMessage): EarthquakeData => ({
   id: message.id,
-  date: message.earthquake.time,
-  location: message.earthquake.hypocenter?.name ?? "不明",
-  magnitude: message.earthquake.hypocenter?.magnitude ?? 0,
-  depth: message.earthquake.hypocenter?.depth ?? 0,
+  date: toIso(message.earthquake.time),
+  location: message.earthquake.hypocenter?.name || "震源を調査中",
+  magnitude: formatMagnitude(message.earthquake.hypocenter?.magnitude),
+  depth: formatDepth(message.earthquake.hypocenter?.depth),
   intensity: convertMaxScaleToText(message.earthquake.maxScale),
   tsunami:
     message.earthquake.domesticTsunami === "Warning" ||

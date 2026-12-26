@@ -1,5 +1,6 @@
 "use client";
 import dynamic from "next/dynamic";
+import MapErrorBoundary from "./MapErrorBoundary";
 import { IconRadar } from "./ui/icons";
 
 const MapData = dynamic(() => import("./mapdata"), {
@@ -15,5 +16,9 @@ const MapData = dynamic(() => import("./mapdata"), {
 });
 
 export default function Map() {
-  return <MapData />;
+  return (
+    <MapErrorBoundary>
+      <MapData />
+    </MapErrorBoundary>
+  );
 }

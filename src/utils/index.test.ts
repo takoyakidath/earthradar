@@ -3,6 +3,8 @@ import {
   convertMaxScaleToText,
   getSeverityMeta,
   formatRelativeTime,
+  formatDepth,
+  formatMagnitude,
   convertToCardData,
   normalize,
 } from "./index";
@@ -45,10 +47,10 @@ describe("convertToCardData", () => {
 
     expect(convertToCardData(message)).toEqual({
       id: "abc",
-      date: "2026/01/01 00:00:00",
+      date: "2025-12-31T15:00:00.000Z",
       location: "東京湾",
-      magnitude: 4.5,
-      depth: 30,
+      magnitude: "M4.5",
+      depth: "30km",
       intensity: "震度5弱",
       tsunami: false,
     });
@@ -65,13 +67,22 @@ describe("convertToCardData", () => {
 
     expect(convertToCardData(message)).toEqual({
       id: "xyz",
-      date: "t",
-      location: "不明",
-      magnitude: 0,
-      depth: 0,
+      date: "",
+      location: "震源を調査中",
+      magnitude: "不明",
+      depth: "不明",
       intensity: undefined,
       tsunami: false,
     });
+  });
+});
+
+describe("formatMagnitude / formatDepth", () => {
+  it("does not show the -1 placeholder, and shows depth 0 as ごく浅い", () => {
+    expect(formatMagnitude(-1)).toBe("不明");
+    expect(formatMagnitude(4)).toBe("M4.0");
+    expect(formatDepth(-1)).toBe("不明");
+    expect(formatDepth(0)).toBe("ごく浅い");
   });
 });
 

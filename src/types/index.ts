@@ -31,6 +31,7 @@ interface BasicData {
 
 export interface JMAQuakeMessage extends BasicData {
   code: 551;
+  issue?: { time: string; type: string; correct?: string };
   earthquake: {
     time: string;
     hypocenter?: Hypocenter;
@@ -98,10 +99,11 @@ export type P2PQuakeMessage =
 /** サイドバー用の地震カードデータ */
 export interface EarthquakeData {
   id: string;
+  /** 発生時刻(ISO 8601)。不明なら空文字 */
   date: string;
   location: string;
-  magnitude: number;
-  depth: number;
+  magnitude: string;
+  depth: string;
   intensity?: string;
   tsunami: boolean;
 }

@@ -228,8 +228,18 @@
    Base
    ========================================================================== */
 
-* {
-  border-color: var(--border);
+/* @layer に入れないと、border-brand などのユーティリティより優先されてしまう */
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  /* Consistent, always-visible keyboard focus ring across every interactive element. */
+  :focus-visible {
+    outline: 2px solid var(--brand);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
 }
 
 html {
@@ -245,13 +255,6 @@ body {
 ::selection {
   background: var(--brand);
   color: var(--text-inverse);
-}
-
-/* Consistent, always-visible keyboard focus ring across every interactive element. */
-:focus-visible {
-  outline: 2px solid var(--brand);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
 }
 
 /* Tabular numerals for anything numeric (magnitude, depth, timestamps). */

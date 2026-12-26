@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { P2PQuakeMessage, JMAQuakeMessage, EewMessage, JMATsunamiMessage } from "@/types";
-import { isJMATsunami, parseP2PQuakeMessage } from "@/lib/p2pquake/guards";
+import { isJMAQuake, isJMATsunami, parseP2PQuakeMessage } from "@/lib/p2pquake/guards";
 import { createP2PQuakeSocket, type SocketStatus } from "@/lib/p2pquake/socket";
 import {
   dismissEew as dismissEewState,
@@ -12,6 +12,7 @@ import {
   mergeLive,
   type FeedData,
 } from "@/lib/feedState";
+import { groupQuakes } from "@/lib/quakeGroups";
 import {
   initAlertSound,
   playEewAlertSound,
@@ -27,11 +28,16 @@ const TSUNAMI_SOUND_MAX_AGE_MS = 10 * 60 * 1000;
 /** P2PQuake の scale 値。45 = 震度5弱(気象庁 maxScale enum) */
 const SEVERE_EEW_SCALE_THRESHOLD = 45;
 
+/** 地震の履歴の取得状況。一度取得できたら、その後の失敗では戻らない */
+export type HistoryStatus = "loading" | "loaded" | "failed";
+
 export interface EarthquakeFeedState {
+  /** 1つの地震につき1件(続報はまとめる)。発生の新しい順 */
   quakes: JMAQuakeMessage[];
   eews: EewMessage[];
   tsunami: JMATsunamiMessage | null;
   status: SocketStatus;
+  historyStatus: HistoryStatus;
   lastUpdatedAt: string | null;
   selectedId: string | null;
 }
@@ -44,6 +50,7 @@ export interface EarthquakeFeedActions {
 export const useEarthquakeFeed = (): EarthquakeFeedState & EarthquakeFeedActions => {
   const [data, setData] = useState<FeedData>(initialFeedData);
   const [status, setStatus] = useState<SocketStatus>("connecting");
+  const [historyStatus, setHistoryStatus] = useState<HistoryStatus>("loading");
   const [selectedId, selectQuake] = useState<string | null>(null);
 
   const historyLoadedRef = useRef(false);
@@ -53,10 +60,15 @@ export const useEarthquakeFeed = (): EarthquakeFeedState & EarthquakeFeedActions
 
   /** 履歴を取り込む。一部でも取得できなかったら false を返す */
   const loadHistory = useCallback(async (signal?: AbortSignal): Promise<boolean> => {
+    const markFailed = () =>
+      setHistoryStatus((prev) => (prev === "loaded" ? prev : "failed"));
     try {
       // ブラウザの HTTP キャッシュに残った古い地震情報を最新として表示しないよう no-store にする
       const res = await fetch("/api/earthquakes", { signal, cache: "no-store" });
-      if (!res.ok) return false;
+      if (!res.ok) {
+        markFailed();
+        return false;
+      }
       const rawMessages: unknown[] = await res.json();
       const messages = rawMessages
         .map(parseP2PQuakeMessage)
@@ -76,10 +88,14 @@ export const useEarthquakeFeed = (): EarthquakeFeedState & EarthquakeFeedActions
         }
       }
       setData((prev) => mergeHistory(prev, messages, now, clockOffset));
-      return res.headers.get("X-Partial") === null;
+      const complete = res.headers.get("X-Partial") === null;
+      if (complete || messages.some(isJMAQuake)) setHistoryStatus("loaded");
+      else markFailed();
+      return complete;
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return true;
       console.error("[useEarthquakeFeed] history load failed", error);
+      markFailed();
       return false;
     }
   }, []);
@@ -195,15 +211,22 @@ export const useEarthquakeFeed = (): EarthquakeFeedState & EarthquakeFeedActions
     []
   );
 
+  const quakes = useMemo(() => groupQuakes(data.quakes), [data.quakes]);
+
+  // 過去の地震を選んだままでも、新しい地震が起きたら地図をそちらへ切り替える
+  const newestQuakeId = quakes[0]?.id;
+  useEffect(() => selectQuake(null), [newestQuakeId]);
+
   const dismissEew = useCallback((eventId: string) => {
     setData((prev) => dismissEewState(prev, eventId));
   }, []);
 
   return {
-    quakes: data.quakes,
+    quakes,
     eews: data.eews.map((eew) => eew.message),
     tsunami: latestTsunami?.cancelled ? null : latestTsunami,
     status,
+    historyStatus,
     lastUpdatedAt: data.lastUpdatedAt,
     selectedId,
     dismissEew,

@@ -6,24 +6,27 @@ import { IconWaves } from "./ui/icons";
 
 const Earthquake: React.FC<{
   data: EarthquakeData;
+  now: number;
   selected?: boolean;
-  onSelect?: (id: string) => void;
-}> = ({ data, selected = false, onSelect }) => {
+  onSelect?: (id: string | null) => void;
+}> = ({ data, now, selected = false, onSelect }) => {
   const severity = getSeverityMeta(data.intensity);
   const isMajor = severity.scale >= 45;
 
-  const formattedDate = new Date(data.date).toLocaleString("ja-JP", {
-    timeZone: "Asia/Tokyo",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const formattedDate = data.date
+    ? new Date(data.date).toLocaleString("ja-JP", {
+        timeZone: "Asia/Tokyo",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : undefined;
 
   return (
     <button
       type="button"
-      onClick={() => onSelect?.(data.id)}
+      onClick={() => onSelect?.(selected ? null : data.id)}
       aria-pressed={selected}
       className={`group w-full rounded-lg border p-3.5 text-left transition-all duration-150
         cursor-pointer
@@ -47,23 +50,23 @@ const Earthquake: React.FC<{
               {data.location}
             </span>
             <time
-              dateTime={data.date}
+              dateTime={data.date || undefined}
               className="shrink-0 text-[11px] tabular-nums text-text-tertiary"
               title={formattedDate}
             >
-              {formatRelativeTime(data.date)}
+              {formatRelativeTime(data.date, now)}
             </time>
           </div>
 
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary tabular-nums">
             <span>
-              M<span className="font-semibold text-text-primary">{data.magnitude || "―"}</span>
+              規模 <span className="font-semibold text-text-primary">{data.magnitude}</span>
             </span>
             <span className="text-border-strong" aria-hidden>
               /
             </span>
             <span>
-              深さ <span className="font-semibold text-text-primary">{data.depth}</span>km
+              深さ <span className="font-semibold text-text-primary">{data.depth}</span>
             </span>
           </div>
 
