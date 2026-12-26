@@ -21,6 +21,19 @@ describe("parseP2PQuakeMessage", () => {
     const raw = { id: "abc", time: "t", code: 551, earthquake: { time: "t", maxScale: 10 }, points: [] };
     expect(parseP2PQuakeMessage(raw)).toEqual(raw);
   });
+
+  it("drops test EEWs", () => {
+    const eew = { id: "a", time: "t", code: 556, issue: { eventId: "e" }, areas: [] };
+    expect(parseP2PQuakeMessage(eew)).not.toBeNull();
+    expect(parseP2PQuakeMessage({ ...eew, test: true })).toBeNull();
+  });
+
+  it("fills in omitted optional arrays so the UI cannot crash on them", () => {
+    expect(
+      parseP2PQuakeMessage({ id: "a", time: "t", code: 551, earthquake: { time: "t", maxScale: 10 } })
+    ).toMatchObject({ points: [] });
+    expect(parseP2PQuakeMessage({ id: "a", time: "t", code: 552 })).toMatchObject({ areas: [] });
+  });
 });
 
 describe("isJMAQuake / isEew", () => {

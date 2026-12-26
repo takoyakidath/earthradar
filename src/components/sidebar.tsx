@@ -15,8 +15,8 @@ import { convertToCardData, formatRelativeTime } from "@/utils";
 export default function Sidebar({ children }: { children: ReactNode }) {
   const {
     quakes,
-    latestEew,
-    latestTsunami,
+    eews,
+    tsunami,
     status,
     lastUpdatedAt,
     selectedId,
@@ -29,7 +29,7 @@ export default function Sidebar({ children }: { children: ReactNode }) {
 
   return (
     <div className="flex h-dvh w-full flex-col overflow-hidden bg-bg pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:flex-row">
-      <AlertBanners eew={latestEew} tsunami={latestTsunami} onDismissEew={dismissEew} />
+      <AlertBanners eews={eews} tsunami={tsunami} onDismissEew={dismissEew} />
 
       <a
         href="#quake-list"
@@ -103,7 +103,7 @@ export default function Sidebar({ children }: { children: ReactNode }) {
         </footer>
       </aside>
 
-      <main className="relative order-1 min-h-0 flex-1 md:order-2">{children}</main>
+      <main className="relative isolate order-1 min-h-0 flex-1 md:order-2">{children}</main>
     </div>
   );
 }

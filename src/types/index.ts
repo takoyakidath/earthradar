@@ -77,6 +77,8 @@ export interface EewArea {
 
 export interface EewMessage extends BasicData {
   code: 556;
+  /** 訓練・試験報 */
+  test?: boolean;
   cancelled: boolean;
   earthquake?: {
     originTime: string;

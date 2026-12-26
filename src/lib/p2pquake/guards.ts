@@ -34,8 +34,22 @@ export const hasValidHypocenter = (
 export const parseP2PQuakeMessage = (raw: unknown): P2PQuakeMessage | null => {
   if (typeof raw !== "object" || raw === null || !("code" in raw)) return null;
   const code = (raw as { code: unknown }).code;
-  if (typeof code === "number" && KNOWN_CODES.has(code)) {
-    return raw as P2PQuakeMessage;
+  if (typeof code !== "number" || !KNOWN_CODES.has(code)) return null;
+
+  // 仕様上は省略されうる項目を補い、表示側が欠損で落ちないようにする
+  const message = { ...raw } as Record<string, unknown>;
+  if (typeof message.time !== "string") message.time = "";
+  if (code === 551) {
+    if (typeof message.earthquake !== "object" || message.earthquake === null) return null;
+    if (!Array.isArray(message.points)) message.points = [];
   }
-  return null;
+  if (code === 552 || code === 556) {
+    if (!Array.isArray(message.areas)) message.areas = [];
+  }
+  if (code === 556) {
+    if (message.test === true) return null; // 訓練・試験報を本物として見せない
+    const issue = message.issue as Partial<EewMessage["issue"]> | null | undefined;
+    if (!issue?.eventId) return null;
+  }
+  return message as unknown as P2PQuakeMessage;
 };

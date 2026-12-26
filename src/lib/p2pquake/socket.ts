@@ -44,13 +44,14 @@ export const createP2PQuakeSocket = (handlers: P2PQuakeSocketHandlers): P2PQuake
     };
 
     ws.onmessage = (event: MessageEvent) => {
+      let parsed: unknown;
       try {
-        const parsed: unknown = JSON.parse(String(event.data));
-        const message = parseP2PQuakeMessage(parsed);
-        if (message) handlers.onMessage(message);
+        parsed = JSON.parse(String(event.data));
       } catch {
-        // P2PQuake 側の一時的な不正フレームは無視して接続を維持する
+        return; // P2PQuake 側の一時的な不正フレームは無視して接続を維持する
       }
+      const message = parseP2PQuakeMessage(parsed);
+      if (message) handlers.onMessage(message);
     };
 
     ws.onerror = () => {

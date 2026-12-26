@@ -18,7 +18,7 @@ class FakeOscillator {
 
 class FakeAudioContext {
   static instances: FakeAudioContext[] = [];
-  state: "running" | "suspended" = "suspended";
+  state: "running" | "suspended" | "interrupted" = "suspended";
   currentTime = 0;
   destination = {};
   resume = vi.fn(() => {
@@ -42,6 +42,11 @@ const loadAlertSound = async () => {
   return import("./alertSound");
 };
 
+/** resume() の解決を待つ */
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+};
+
 describe("alertSound", () => {
   beforeEach(() => {
     vi.unstubAllGlobals();
@@ -50,6 +55,7 @@ describe("alertSound", () => {
   it("creates oscillators when playing an EEW alert", async () => {
     const { playEewAlertSound } = await loadAlertSound();
     playEewAlertSound();
+    await flush();
     const ctx = FakeAudioContext.instances[0];
     expect(ctx.createOscillator).toHaveBeenCalledTimes(3);
     expect(ctx.resume).toHaveBeenCalled();
@@ -58,6 +64,7 @@ describe("alertSound", () => {
   it("creates oscillators when playing a tsunami alert", async () => {
     const { playTsunamiAlertSound } = await loadAlertSound();
     playTsunamiAlertSound();
+    await flush();
     const ctx = FakeAudioContext.instances[0];
     expect(ctx.createOscillator).toHaveBeenCalledTimes(2);
   });
@@ -69,12 +76,63 @@ describe("alertSound", () => {
     expect(FakeAudioContext.instances.length).toBe(1);
   });
 
-  it("resumes the AudioContext on first pointerdown so playback isn't blocked by autoplay policy", async () => {
+  it("resumes the AudioContext on user gestures, every time it was stopped, so playback isn't blocked by autoplay policy", async () => {
     const { initAlertSound } = await loadAlertSound();
     const stop = initAlertSound();
     window.dispatchEvent(new Event("pointerdown"));
     const ctx = FakeAudioContext.instances[0];
-    expect(ctx.resume).toHaveBeenCalled();
+    expect(ctx.resume).toHaveBeenCalledTimes(1);
+
+    ctx.state = "interrupted"; // iOS で背面に回ったあと
+    window.dispatchEvent(new Event("touchend"));
+    expect(ctx.resume).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
+  it("does not pile up alarms while audio is locked; at most one recent sound plays on unlock", async () => {
+    const { initAlertSound, playEewAlertSound } = await loadAlertSound();
+    const stop = initAlertSound();
+    playEewAlertSound(); // context を作る
+    await flush();
+    const ctx = FakeAudioContext.instances[0];
+    ctx.createOscillator.mockClear();
+    ctx.state = "suspended";
+    ctx.resume.mockImplementation(() => new Promise<void>(() => {})); // 操作があるまで解決しない
+    for (let i = 0; i < 45; i++) playEewAlertSound();
+    expect(ctx.createOscillator).not.toHaveBeenCalled();
+
+    ctx.resume.mockImplementation(() => {
+      ctx.state = "running";
+      return Promise.resolve();
+    });
+    window.dispatchEvent(new Event("click"));
+    await flush();
+    expect(ctx.createOscillator).toHaveBeenCalledTimes(3);
+    stop();
+  });
+
+  it("drops a sound that has been waiting too long", async () => {
+    const { initAlertSound, playTsunamiAlertSound } = await loadAlertSound();
+    const now = vi.spyOn(Date, "now").mockReturnValue(0);
+    const stop = initAlertSound();
+    let unlock = () => {};
+    playTsunamiAlertSound();
+    const ctx = FakeAudioContext.instances[0];
+    await flush();
+    ctx.createOscillator.mockClear();
+    ctx.state = "suspended";
+    ctx.resume.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          unlock = resolve;
+        })
+    );
+    playTsunamiAlertSound();
+    now.mockReturnValue(60_000);
+    unlock();
+    await flush();
+    expect(ctx.createOscillator).not.toHaveBeenCalled();
+    now.mockRestore();
     stop();
   });
 
@@ -91,6 +149,7 @@ describe("alertSound", () => {
       const { startEewAlarmLoop } = await loadAlertSound();
 
       const stop = startEewAlarmLoop();
+      await flush();
       const ctx = FakeAudioContext.instances[0];
       expect(ctx.createOscillator).toHaveBeenCalledTimes(3); // 即時1回分(3音)
 

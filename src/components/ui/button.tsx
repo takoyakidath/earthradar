@@ -11,7 +11,7 @@ const variantClasses: Record<Variant, string> = {
   outline:
     "bg-transparent text-text-primary border border-border-strong hover:bg-surface-hover",
   ghost: "bg-transparent text-text-secondary hover:bg-surface-hover hover:text-text-primary",
-  destructive: "bg-danger text-white hover:opacity-90 shadow-xs",
+  destructive: "bg-alert text-white hover:opacity-90 shadow-xs",
 };
 
 const sizeClasses: Record<Size, string> = {

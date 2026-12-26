@@ -1,37 +1,62 @@
-import type { JMATsunamiMessage } from "@/types";
+"use client";
+
+import { useState } from "react";
+import type { JMATsunamiMessage, TsunamiArea } from "@/types";
 import { IconWaves } from "./ui/icons";
 
-const gradeMeta: Record<string, { label: string; emphasis: boolean }> = {
-  MajorWarning: { label: "大津波警報", emphasis: true },
-  Warning: { label: "津波警報", emphasis: true },
-  Watch: { label: "津波注意報", emphasis: false },
-  Unknown: { label: "津波予報", emphasis: false },
-};
+/** 重い順 */
+const GRADES: { grade: TsunamiArea["grade"]; label: string; background: string }[] = [
+  { grade: "MajorWarning", label: "大津波警報", background: "bg-alert-strong" },
+  { grade: "Warning", label: "津波警報", background: "bg-alert-strong" },
+  { grade: "Watch", label: "津波注意報", background: "bg-alert-watch" },
+  { grade: "Unknown", label: "津波予報", background: "bg-alert-watch" },
+];
 
 export default function TsunamiBanner({ tsunami }: { tsunami: JMATsunamiMessage | null }) {
+  // 更新された津波情報は、前のものを折りたたんでいても開いて見せる
+  const [collapsedId, setCollapsedId] = useState<string | null>(null);
   if (!tsunami || tsunami.cancelled || tsunami.areas.length === 0) return null;
 
-  const hasMajor = tsunami.areas.some((a) => gradeMeta[a.grade]?.emphasis);
+  const known = new Set<string>(GRADES.map(({ grade }) => grade));
+  const groups = GRADES.map((meta) => ({
+    ...meta,
+    names: tsunami.areas
+      .filter((area) => (known.has(area.grade) ? area.grade : "Unknown") === meta.grade)
+      .map((area) => area.name),
+  })).filter((group) => group.names.length > 0);
+  const collapsed = collapsedId === tsunami.id;
 
   return (
     <div
       role="alert"
-      className={`animate-slide-down border-b border-black/10 px-4 py-3 text-white ${
-        hasMajor ? "bg-danger-strong" : "bg-brand-strong"
-      }`}
+      className={`animate-slide-down border-b border-black/10 px-4 py-3 text-white ${groups[0].background}`}
     >
       <div className="mx-auto flex max-w-4xl items-start gap-3">
         <IconWaves className="mt-0.5 h-5 w-5 shrink-0" />
         <div className="min-w-0 flex-1">
-          <div className="text-base font-bold tracking-tight">津波情報</div>
-          <ul className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-sm">
-            {tsunami.areas.map((area) => (
-              <li key={area.name}>
-                {area.name}: <span className="font-semibold">{gradeMeta[area.grade]?.label ?? area.grade}</span>
-              </li>
-            ))}
-          </ul>
+          <div className="text-base font-bold tracking-tight">
+            {groups.map((group) => `${group.label} ${group.names.length}区域`).join(" ・ ")}
+          </div>
+          {!collapsed && (
+            <dl className="mt-0.5 space-y-0.5 text-sm">
+              {groups.map((group) => (
+                <div key={group.grade}>
+                  <dt className="inline font-semibold">{group.label}: </dt>
+                  <dd className="inline">{group.names.join("、")}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
         </div>
+        <button
+          type="button"
+          onClick={() => setCollapsedId(collapsed ? null : tsunami.id)}
+          aria-expanded={!collapsed}
+          className="shrink-0 rounded-md px-2 py-1.5 text-xs font-semibold transition-colors
+            duration-150 hover:bg-white/15 cursor-pointer"
+        >
+          {collapsed ? "詳細" : "たたむ"}
+        </button>
       </div>
     </div>
   );
