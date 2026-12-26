@@ -2,160 +2,126 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { P2PQuakeMessage, JMAQuakeMessage, EewMessage, JMATsunamiMessage } from "@/types";
-import { isJMAQuake, isEew, isJMATsunami, parseP2PQuakeMessage } from "@/lib/p2pquake/guards";
+import { isJMATsunami, parseP2PQuakeMessage } from "@/lib/p2pquake/guards";
 import { createP2PQuakeSocket, type SocketStatus } from "@/lib/p2pquake/socket";
+import {
+  dismissEew as dismissEewState,
+  expireEews,
+  initialFeedData,
+  mergeHistory,
+  mergeLive,
+  type FeedData,
+} from "@/lib/feedState";
 import {
   initAlertSound,
   playEewAlertSound,
   playTsunamiAlertSound,
   startEewAlarmLoop,
 } from "@/lib/alertSound";
+import { getEewMaxScale, parseJst } from "@/utils";
 
 const FALLBACK_POLL_INTERVAL_MS = 5000;
-const MAX_QUAKES_RETAINED = 50;
+const RETRY_INTERVAL_MS = 10000;
+/** 起動時点でこれより前に発表されていた津波情報は、表示だけして音は鳴らさない */
+const TSUNAMI_SOUND_MAX_AGE_MS = 10 * 60 * 1000;
 /** P2PQuake の scale 値。45 = 震度5弱(気象庁 maxScale enum) */
 const SEVERE_EEW_SCALE_THRESHOLD = 45;
 
-/** 履歴から復元してよい EEW の古さ。バナーの自動消去時間(EewBanner)と揃えている */
-const EEW_REPLAY_MAX_AGE_MS = 3 * 60 * 1000;
-
-/** P2PQuake の時刻("2026/12/25 21:53:48.123", JST)を epoch ms に変換する */
-const parseJst = (time: string): number =>
-  new Date(`${time.replace(/\//g, "-").replace(" ", "T")}+09:00`).getTime();
-
-/** 履歴に残る過去の EEW を、いま発表されたもののように表示・鳴動させないための判定 */
-export const isStaleEew = (message: P2PQuakeMessage, now: number = Date.now()): boolean =>
-  isEew(message) && !(now - parseJst(message.issue.time) <= EEW_REPLAY_MAX_AGE_MS);
-
-const getMaxScaleTo = (eew: EewMessage): number =>
-  eew.areas.reduce((max, area) => Math.max(max, area.scaleTo), -1);
-
 export interface EarthquakeFeedState {
   quakes: JMAQuakeMessage[];
-  latestEew: EewMessage | null;
-  latestTsunami: JMATsunamiMessage | null;
+  eews: EewMessage[];
+  tsunami: JMATsunamiMessage | null;
   status: SocketStatus;
   lastUpdatedAt: string | null;
   selectedId: string | null;
 }
 
-const initialState: EarthquakeFeedState = {
-  quakes: [],
-  latestEew: null,
-  latestTsunami: null,
-  status: "connecting",
-  lastUpdatedAt: null,
-  selectedId: null,
-};
-
-/** 1件のメッセージを現在の状態にマージする(id で重複排除、最新順を維持) */
-const mergeMessage = (
-  state: EarthquakeFeedState,
-  message: P2PQuakeMessage,
-  receivedAt: string
-): EarthquakeFeedState => {
-  if (isJMAQuake(message)) {
-    if (state.quakes.some((quake) => quake.id === message.id)) return state;
-    return {
-      ...state,
-      quakes: [message, ...state.quakes].slice(0, MAX_QUAKES_RETAINED),
-      lastUpdatedAt: receivedAt,
-    };
-  }
-  if (isEew(message)) {
-    return { ...state, latestEew: message.cancelled ? null : message, lastUpdatedAt: receivedAt };
-  }
-  if (isJMATsunami(message)) {
-    return {
-      ...state,
-      latestTsunami: message.cancelled ? null : message,
-      lastUpdatedAt: receivedAt,
-    };
-  }
-  return state; // code 554 (EEW検出) は状態を持たない通知トリガーのため無視する
-};
-
 export interface EarthquakeFeedActions {
-  dismissEew: () => void;
+  dismissEew: (eventId: string) => void;
   selectQuake: (id: string | null) => void;
 }
 
 export const useEarthquakeFeed = (): EarthquakeFeedState & EarthquakeFeedActions => {
-  const [state, setState] = useState<EarthquakeFeedState>(initialState);
-  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const lastAnnouncedEewEventIdRef = useRef<string | null>(null);
-  const dismissedEewEventIdRef = useRef<string | null>(null);
-  const eewAlarmRef = useRef<{ stop: () => void; eventId: string } | null>(null);
+  const [data, setData] = useState<FeedData>(initialFeedData);
+  const [status, setStatus] = useState<SocketStatus>("connecting");
+  const [selectedId, selectQuake] = useState<string | null>(null);
 
-  const loadInitial = useCallback(async (signal?: AbortSignal) => {
+  const historyLoadedRef = useRef(false);
+  const announcedTsunamiIdRef = useRef<string | null>(null);
+  const announcedEewIdsRef = useRef(new Set<string>());
+  const stopAlarmRef = useRef<(() => void) | null>(null);
+
+  /** 履歴を取り込む。一部でも取得できなかったら false を返す */
+  const loadHistory = useCallback(async (signal?: AbortSignal): Promise<boolean> => {
     try {
       // ブラウザの HTTP キャッシュに残った古い地震情報を最新として表示しないよう no-store にする
       const res = await fetch("/api/earthquakes", { signal, cache: "no-store" });
-      if (!res.ok) return;
+      if (!res.ok) return false;
       const rawMessages: unknown[] = await res.json();
       const messages = rawMessages
         .map(parseP2PQuakeMessage)
         .filter((msg): msg is P2PQuakeMessage => msg !== null);
 
-      setState((prev) => {
-        let next = prev;
-        const receivedAt = new Date().toISOString();
-        // API は新しい順で返すため、prepend 型の mergeMessage で正しい順序になるよう古い順に処理する
-        for (const message of [...messages].reverse()) {
-          if (isStaleEew(message)) continue;
-          if (isEew(message) && message.issue.eventId === dismissedEewEventIdRef.current) continue;
-          next = mergeMessage(next, message, receivedAt);
+      const now = Date.now();
+      const serverNow = Date.parse(res.headers.get("Date") ?? "");
+      const clockOffset = Number.isNaN(serverNow) ? 0 : serverNow - now;
+
+      if (!historyLoadedRef.current) {
+        historyLoadedRef.current = true;
+        const old = messages
+          .filter(isJMATsunami)
+          .sort((a, b) => b.time.localeCompare(a.time))[0];
+        if (old && now + clockOffset - parseJst(old.time) > TSUNAMI_SOUND_MAX_AGE_MS) {
+          announcedTsunamiIdRef.current = old.id;
         }
-        if (next.quakes !== prev.quakes) {
-          // 取りこぼし分が、先に WebSocket で届いた新しい地震より前に来ないよう並べ直す
-          next = { ...next, quakes: [...next.quakes].sort((a, b) => b.time.localeCompare(a.time)) };
-        }
-        return next;
-      });
+      }
+      setData((prev) => mergeHistory(prev, messages, now, clockOffset));
+      return res.headers.get("X-Partial") === null;
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return;
-      console.error("[useEarthquakeFeed] initial load failed", error);
+      if (error instanceof DOMException && error.name === "AbortError") return true;
+      console.error("[useEarthquakeFeed] history load failed", error);
+      return false;
     }
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
-    loadInitial(controller.signal);
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    // 発表中の津波情報などを見落とさないよう、取得できるまで再試行する
+    const sync = async () => {
+      clearTimeout(retryTimer);
+      const complete = await loadHistory(controller.signal);
+      if (complete || controller.signal.aborted) return;
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(sync, RETRY_INTERVAL_MS);
+    };
+    sync();
 
     const stopAlertSoundInit = initAlertSound();
 
     // 切断中に流れた情報は WebSocket では再送されないため、再接続できたら履歴から補う
     let missedMessages = false;
     const socket = createP2PQuakeSocket({
-      onMessage: (message) => {
-        // 同じ地震の続報(serial違い)で毎回鳴らさないよう、eventId単位で1回だけ通知する
-        if (isEew(message) && !message.cancelled) {
-          const eventId = message.issue.eventId;
-          if (lastAnnouncedEewEventIdRef.current !== eventId) {
-            lastAnnouncedEewEventIdRef.current = eventId;
-            playEewAlertSound();
-          }
-        } else if (isJMATsunami(message) && !message.cancelled) {
-          playTsunamiAlertSound();
-        }
-        setState((prev) => mergeMessage(prev, message, new Date().toISOString()));
-      },
-      onStatusChange: (status) => {
-        setState((prev) => ({ ...prev, status }));
-        if (status !== "live") {
+      onMessage: (message) => setData((prev) => mergeLive(prev, message, Date.now())),
+      onStatusChange: (next) => {
+        setStatus(next);
+        if (next !== "live") {
           missedMessages = true;
         } else if (missedMessages) {
           missedMessages = false;
-          loadInitial(controller.signal);
+          sync();
         }
       },
     });
 
     // スマホでは背面に回ると接続が切れる。復帰時は即座につなぎ直し、その間の取りこぼしも補う
     const resume = () => {
-      if (document.visibilityState !== "visible" || !navigator.onLine) return;
+      if (document.visibilityState !== "visible") return;
+      // 背面で止まっていた間に期限切れになった EEW を先に消す
+      setData((prev) => expireEews(prev, Date.now()));
+      if (!navigator.onLine) return;
       socket.reconnectNow();
-      loadInitial(controller.signal);
+      sync();
     };
     document.addEventListener("visibilitychange", resume);
     window.addEventListener("online", resume);
@@ -163,55 +129,79 @@ export const useEarthquakeFeed = (): EarthquakeFeedState & EarthquakeFeedActions
     return () => {
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("online", resume);
+      clearTimeout(retryTimer);
       controller.abort();
       socket.close();
       stopAlertSoundInit();
     };
-  }, [loadInitial]);
+  }, [loadHistory]);
 
   useEffect(() => {
-    if (state.status === "degraded") {
-      pollTimerRef.current = setInterval(() => loadInitial(), FALLBACK_POLL_INTERVAL_MS);
-    } else if (pollTimerRef.current) {
-      clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-    return () => {
-      if (pollTimerRef.current) {
-        clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
-    };
-  }, [state.status, loadInitial]);
+    if (status !== "degraded") return;
+    const timer = setInterval(() => loadHistory(), FALLBACK_POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [status, loadHistory]);
 
+  // 次に期限が来る EEW を消す
   useEffect(() => {
-    const eew = state.latestEew;
-    // 震度5弱未満、またはEEWが消えた(取消/手動dismiss)場合は鳴らさない
-    if (!eew || getMaxScaleTo(eew) < SEVERE_EEW_SCALE_THRESHOLD) {
-      eewAlarmRef.current?.stop();
-      eewAlarmRef.current = null;
+    if (data.eews.length === 0) return;
+    const nextExpiry = Math.min(...data.eews.map((eew) => eew.expiresAt));
+    const timer = setTimeout(
+      () => setData((prev) => expireEews(prev, Date.now())),
+      Math.max(0, nextExpiry - Date.now()) + 50
+    );
+    return () => clearTimeout(timer);
+  }, [data.eews]);
+
+  // 通知音は WebSocket・ポーリングのどちらで届いても鳴るよう、状態の変化から鳴らす
+  useEffect(() => {
+    const announced = announcedEewIdsRef.current;
+    const isNew = data.eews.some((eew) => !announced.has(eew.message.issue.eventId));
+    for (const eew of data.eews) announced.add(eew.message.issue.eventId);
+
+    const severe = data.eews.some(
+      (eew) => getEewMaxScale(eew.message).scale >= SEVERE_EEW_SCALE_THRESHOLD
+    );
+    if (severe && !stopAlarmRef.current) {
+      stopAlarmRef.current = startEewAlarmLoop(); // 開始時に1回鳴る
       return;
     }
-    // 同じ地震の続報(serial違い)で連打を再スタートしない
-    if (eewAlarmRef.current?.eventId === eew.issue.eventId) return;
+    if (!severe) {
+      stopAlarmRef.current?.();
+      stopAlarmRef.current = null;
+    }
+    // 同じ地震の続報(serial違い)で毎回鳴らさないよう、eventId単位で1回だけ通知する
+    if (isNew) playEewAlertSound();
+  }, [data.eews]);
 
-    eewAlarmRef.current?.stop();
-    eewAlarmRef.current = { stop: startEewAlarmLoop(), eventId: eew.issue.eventId };
-  }, [state.latestEew]);
-
+  const { latestTsunami } = data;
   useEffect(() => {
-    return () => eewAlarmRef.current?.stop();
+    if (!latestTsunami || latestTsunami.cancelled) return;
+    if (announcedTsunamiIdRef.current === latestTsunami.id) return;
+    announcedTsunamiIdRef.current = latestTsunami.id;
+    playTsunamiAlertSound();
+  }, [latestTsunami]);
+
+  useEffect(
+    () => () => {
+      stopAlarmRef.current?.();
+      stopAlarmRef.current = null;
+    },
+    []
+  );
+
+  const dismissEew = useCallback((eventId: string) => {
+    setData((prev) => dismissEewState(prev, eventId));
   }, []);
 
-  const latestEewEventId = state.latestEew?.issue.eventId;
-  const dismissEew = useCallback(() => {
-    dismissedEewEventIdRef.current = latestEewEventId ?? null;
-    setState((prev) => ({ ...prev, latestEew: null }));
-  }, [latestEewEventId]);
-
-  const selectQuake = useCallback((id: string | null) => {
-    setState((prev) => ({ ...prev, selectedId: id }));
-  }, []);
-
-  return { ...state, dismissEew, selectQuake };
+  return {
+    quakes: data.quakes,
+    eews: data.eews.map((eew) => eew.message),
+    tsunami: latestTsunami?.cancelled ? null : latestTsunami,
+    status,
+    lastUpdatedAt: data.lastUpdatedAt,
+    selectedId,
+    dismissEew,
+    selectQuake,
+  };
 };

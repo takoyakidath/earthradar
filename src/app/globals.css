@@ -36,6 +36,11 @@
   --danger-soft: #fef2f2;
   --danger-strong: #991b1b;
 
+  /* --- 警報バナーの背景。白文字が読めるよう、テーマによらず濃い色に固定する --- */
+  --alert: #b91c1c;
+  --alert-strong: #7f1d1d;
+  --alert-watch: #0e7490;
+
   /* --- elevation --- */
   --shadow-color: 220 15% 40%;
   --shadow-sm: 0 1px 2px hsl(var(--shadow-color) / 0.08);
@@ -152,6 +157,10 @@
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
   --color-danger-strong: var(--danger-strong);
+
+  --color-alert: var(--alert);
+  --color-alert-strong: var(--alert-strong);
+  --color-alert-watch: var(--alert-watch);
 
   --shadow-xs: var(--shadow-sm);
   --shadow-card: var(--shadow-md);

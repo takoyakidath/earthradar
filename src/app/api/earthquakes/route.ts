@@ -1,14 +1,16 @@
 import { NextResponse } from "next/server";
-import { fetchHistory, P2PQuakeFetchError } from "@/lib/p2pquake/rest";
+import { fetchSnapshot, P2PQuakeFetchError } from "@/lib/p2pquake/rest";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    const messages = await fetchHistory();
+    const { messages, partial } = await fetchSnapshot();
     return NextResponse.json(messages, {
       headers: {
-        "Cache-Control": "public, max-age=3, stale-while-revalidate=10",
+        // s-maxage で CDN に共有させ、利用者が増えても P2PQuake のレート制限に達しないようにする
+        "Cache-Control": "public, max-age=0, s-maxage=3, stale-while-revalidate=3",
+        ...(partial && { "X-Partial": "1" }),
       },
     });
   } catch (error) {

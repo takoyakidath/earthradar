@@ -1,8 +1,27 @@
-import type { JMAQuakeMessage, EarthquakeData } from "@/types";
+import type { JMAQuakeMessage, EarthquakeData, EewMessage } from "@/types";
 import { SEVERITY_LEVELS, SEVERITY_UNKNOWN, type SeverityMeta } from "@/constants";
 
 /** 文字列から空白文字(全角・半角)を削除して正規化 */
 export const normalize = (s: string): string => s.replace(/\s|　/g, "").trim();
+
+/** P2PQuake の時刻("2026/12/25 21:53:48.123", JST)を epoch ms に変換する */
+export const parseJst = (time: string): number =>
+  new Date(`${time.replace(/\//g, "-").replace(" ", "T")}+09:00`).getTime();
+
+/** scaleTo がこの値のときは「scaleFrom 程度以上」を表す(上限なし) */
+const SCALE_TO_OR_MORE = 99;
+
+/** EEW の予想最大震度。orMore は「程度以上」(上限不明)を表す */
+export const getEewMaxScale = (eew: EewMessage): { scale: number; orMore: boolean } => {
+  let result = { scale: -1, orMore: false };
+  for (const area of eew.areas) {
+    const orMore = area.scaleTo === SCALE_TO_OR_MORE;
+    const scale = orMore ? area.scaleFrom : area.scaleTo;
+    if (scale > result.scale) result = { scale, orMore };
+    else if (scale === result.scale && orMore) result = { scale, orMore };
+  }
+  return result;
+};
 
 /** 気象庁 maxScale の公式enum(-1,10,20,30,40,45,50,55,60,70)に対応する震度テキスト */
 const maxScaleTextMap: Record<number, string> = {
