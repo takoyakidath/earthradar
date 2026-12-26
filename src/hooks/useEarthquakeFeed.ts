@@ -115,12 +115,12 @@ export const useEarthquakeFeed = (): EarthquakeFeedState & EarthquakeFeedActions
     });
 
     // スマホでは背面に回ると接続が切れる。復帰時は即座につなぎ直し、その間の取りこぼしも補う
-    const resume = () => {
+    const resume = (event: Event) => {
       if (document.visibilityState !== "visible") return;
       // 背面で止まっていた間に期限切れになった EEW を先に消す
       setData((prev) => expireEews(prev, Date.now()));
       if (!navigator.onLine) return;
-      socket.reconnectNow();
+      socket.reconnectNow({ networkChanged: event.type === "online" });
       sync();
     };
     document.addEventListener("visibilitychange", resume);
@@ -138,8 +138,13 @@ export const useEarthquakeFeed = (): EarthquakeFeedState & EarthquakeFeedActions
 
   useEffect(() => {
     if (status !== "degraded") return;
-    const timer = setInterval(() => loadHistory(), FALLBACK_POLL_INTERVAL_MS);
-    return () => clearInterval(timer);
+    const controller = new AbortController();
+    loadHistory(controller.signal);
+    const timer = setInterval(() => loadHistory(controller.signal), FALLBACK_POLL_INTERVAL_MS);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
   }, [status, loadHistory]);
 
   // 次に期限が来る EEW を消す
